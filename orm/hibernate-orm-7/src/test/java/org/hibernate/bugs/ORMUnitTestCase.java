@@ -1,7 +1,10 @@
 package org.hibernate.bugs;
 
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.OneToMany;
 import org.hibernate.cfg.AvailableSettings;
-
 import org.hibernate.testing.orm.junit.DomainModel;
 import org.hibernate.testing.orm.junit.ServiceRegistry;
 import org.hibernate.testing.orm.junit.SessionFactory;
@@ -9,47 +12,115 @@ import org.hibernate.testing.orm.junit.SessionFactoryScope;
 import org.hibernate.testing.orm.junit.Setting;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
 /**
- * This template demonstrates how to develop a test case for Hibernate ORM, using its built-in unit test framework.
- * Although ORMStandaloneTestCase is perfectly acceptable as a reproducer, usage of this class is much preferred.
- * Since we nearly always include a regression test with bug fixes, providing your reproducer using this method
- * simplifies the process.
- * <p>
- * What's even better?  Fork hibernate-orm itself, add your test case directly to a module's unit tests, then
- * submit it as a PR!
+ * With property access, a collection setter that iterates the passed collection causes a
+ * join-fetched collection to contain only the element of the first result row.
+ * Passes with 7.2.x, fails since 7.3.0.CR1 (HHH-19919).
  */
 @DomainModel(
-		annotatedClasses = {
-				// Add your entities here.
-				// Foo.class,
-				// Bar.class
-		},
-		// If you use *.hbm.xml mappings, instead of annotations, add the mappings here.
-		xmlMappings = {
-				// "org/hibernate/test/Foo.hbm.xml",
-				// "org/hibernate/test/Bar.hbm.xml"
-		}
+        annotatedClasses = {
+                ORMUnitTestCase.Parent.class,
+                ORMUnitTestCase.Child.class
+        }
 )
 @ServiceRegistry(
-		// Add in any settings that are specific to your test.  See resources/hibernate.properties for the defaults.
-		settings = {
-				// For your own convenience to see generated queries:
-				@Setting(name = AvailableSettings.SHOW_SQL, value = "true"),
-				@Setting(name = AvailableSettings.FORMAT_SQL, value = "true"),
-				// @Setting( name = AvailableSettings.GENERATE_STATISTICS, value = "true" ),
-
-				// Add your own settings that are a part of your quarkus configuration:
-				// @Setting( name = AvailableSettings.SOME_CONFIGURATION_PROPERTY, value = "SOME_VALUE" ),
-		}
+        settings = {
+                @Setting(name = AvailableSettings.SHOW_SQL, value = "true"),
+                @Setting(name = AvailableSettings.FORMAT_SQL, value = "true"),
+        }
 )
 @SessionFactory
 class ORMUnitTestCase {
 
-	// Add your tests, using standard JUnit 5.
-	@Test
-	void hhh123Test(SessionFactoryScope scope) throws Exception {
-		scope.inTransaction( session -> {
-			// Do stuff...
-		} );
-	}
+    @Test
+    void hhh123Test(SessionFactoryScope scope) {
+        scope.inTransaction(session -> {
+            final Parent parent = new Parent(1L);
+            session.persist(parent);
+            for (long i = 1; i <= 3; i++) {
+                final Child child = new Child(i);
+                child.setParent(parent);
+                session.persist(child);
+            }
+        });
+
+        scope.inTransaction(session -> {
+            final Parent parent = session.createSelectionQuery(
+                            "select p from Parent p join fetch p.children where p.id = 1", Parent.class)
+                    .getSingleResult();
+            // fails with 7.3+: Expected size: 3 but was: 1
+            assertThat(parent.getChildren()).hasSize(3);
+        });
+    }
+
+    @Entity(name = "Parent")
+    public static class Parent {
+
+        private Long id;
+        private Set<Child> children = new HashSet<>();
+
+        public Parent() {
+        }
+
+        Parent(Long id) {
+            this.id = id;
+        }
+
+        @Id
+        public Long getId() {
+            return id;
+        }
+
+        public void setId(Long id) {
+            this.id = id;
+        }
+
+        @OneToMany(mappedBy = "parent")
+        public Set<Child> getChildren() {
+            return children;
+        }
+
+        public void setChildren(Set<Child> children) {
+            this.children = children;
+            // iterating the collection here (e.g. to sync the inverse side) triggers the bug
+            children.forEach(child -> child.setParent(this));
+        }
+    }
+
+    @Entity(name = "Child")
+    public static class Child {
+
+        private Long id;
+        private Parent parent;
+
+        public Child() {
+        }
+
+        Child(Long id) {
+            this.id = id;
+        }
+
+        @Id
+        public Long getId() {
+            return id;
+        }
+
+        public void setId(Long id) {
+            this.id = id;
+        }
+
+        @ManyToOne
+        public Parent getParent() {
+            return parent;
+        }
+
+        public void setParent(Parent parent) {
+            this.parent = parent;
+        }
+    }
 }
